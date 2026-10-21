@@ -90,7 +90,7 @@ cell_area = cell_spacing**2
 nrows = 540  # NO DITCH
 ncols = 65
 center = int(np.ceil(ncols/2-1))
-half_width = 6
+half_width = 7
 full_tire = False
 
 #%%
@@ -150,7 +150,7 @@ def run_realization(seed, run_duration=run_duration_default,
                      rainfall_source="poisson", rain_seed=None, grid_seed=None,
                      porosity_c=porosity_c, porosity_f=porosity_f,
                      truck_num_ini=truck_num_ini, S=S, u_ps=2.18e-4, u_pb=2.3e-6,
-                     F_af0=0.50, F_sf0=1, F_bc0=0.5, scat_loss=8e-4, compression=7e-4,
+                     F_af0=0.50, F_sf0=1, F_bc0=0.5, scat_loss=8e-4, compression=7e-2,
                      tau_c_road=tau_c_road, n_c=n_c, n_f=n_f, d50_road=d50_road,
                      rain_zero_prob=0.6, rain_lam=7, rain_duration_mean=8,
                      historical_csv_path="/Users/goddamnit/github/roads_model/input/Case Low.csv"):

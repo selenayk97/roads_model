@@ -17,7 +17,7 @@ from oft_model_core import *
 # between settings aren't confounded by also getting different rainfall).
 # ==========================================================================
 if __name__ == "__main__":
-    N_REALIZATIONS_PER_SETTING = 10   # rainfall/grid realizations per parameter setting
+    N_REALIZATIONS_PER_SETTING = 100   # rainfall/grid realizations per parameter setting
     SWEEP_RUN_DURATION = 30
 
     # Rainfall source for the sweep
@@ -42,7 +42,7 @@ if __name__ == "__main__":
     # truck_num_ini, n_c, n_f, d50_road, F_af0, F_bc0, F_sf0, compression, u_ps, S, u_pb
     # rain_zero_prob, rain_lam, rain_duration_mean
     # =========================================================================
-    RUN_SINGLE_PARAM_SWEEP = True         # set False to skip the SWEEP_PARAM sweep below
+    RUN_SINGLE_PARAM_SWEEP =True         # set False to skip the SWEEP_PARAM sweep below
     RUN_COMPRESSION_THRESHOLD_GRID = False  # set True to run the compression x truck_num_ini grid sweep
  
     if RUN_SINGLE_PARAM_SWEEP:
@@ -54,7 +54,8 @@ if __name__ == "__main__":
         #PARAM_OVERRIDES = {"F_af0": 0.85}
         #PARAM_OVERRIDES = {"F_af0": 0.25}
         #PARAM_OVERRIDES = {"u_ps": 0}
-        PARAM_OVERRIDES = {"scat_loss": 8e-5, "S": 0.10, "compression":7e-3, "u_ps": 2e-1}
+        #PARAM_OVERRIDES = {"scat_loss": 8e-4, "compression":7e-2, "u_ps": 2e-3, "S": 0.10}
+        PARAM_OVERRIDES = {"scat_loss": 8e-4, "compression":7e-2, "S": 0.05, "u_ps": 2e-3}
         #PARAM_OVERRIDES = {"scat_loss": 8e-5}
 
         PARAM_SWEEP = [
@@ -533,6 +534,51 @@ if __name__ == "__main__":
                 plt.tight_layout()
                 plt.show()
 
+            # ------ shear partitioning (fs) vs. fines state in the ruts ------
+            # x = fines measure, y = fs_avg_ruts, colored by SWEEP_PARAM.
+            # per_day=False -> one point per run (end of run)
+            # per_day=True  -> every day of every run (shows the within-run relationship)
+            def scatter_vs_fs(get_x, xlabel, title, per_day=False):
+                vals = np.array(SWEEP_VALUES, dtype=float)
+                cmap = plt.get_cmap("viridis")
+                norm = plt.Normalize(vals.min(), vals.max())
+                fig, ax = plt.subplots(figsize=(7, 5))
+                xs_all, ys_all = [], []
+                for name, v in zip(sweep_labels, vals):
+                    for res in sweep_results[name]:
+                        x = np.asarray(get_x(res), dtype=float)
+                        y = np.asarray(res["fs_avg_ruts"], dtype=float)
+                        if not per_day:
+                            x, y = np.atleast_1d(x[-1]), np.atleast_1d(y[-1])
+                        ok = np.isfinite(x) & np.isfinite(y)
+                        ax.scatter(x[ok], y[ok], color=cmap(norm(v)),
+                                   alpha=0.5 if per_day else 0.7, s=8 if per_day else 25)
+                        xs_all.append(x[ok]); ys_all.append(y[ok])
+                xs_all, ys_all = np.concatenate(xs_all), np.concatenate(ys_all)
+                r = np.corrcoef(xs_all, ys_all)[0, 1] if xs_all.std() > 0 and ys_all.std() > 0 else np.nan
+                fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, label=SWEEP_PARAM)
+                ax.set_xlabel(xlabel)
+                ax.set_ylabel("Mean shear-stress partitioning fs, ruts only [-]")
+                ax.set_title(f"{title}  (r = {r:.2f}, n = {len(xs_all)})")
+                plt.tight_layout()
+                plt.show()
+
+            # end of run: one point per run
+            scatter_vs_fs(lambda res: res["Maf_ruts"],
+                          "Active-layer fines mass in ruts, Maf [kg/node]",
+                          "fs vs. Maf (end of run)")
+            scatter_vs_fs(lambda res: res["faf_ratio_ruts"],
+                          "Saf:Sac in ruts [-]",
+                          "fs vs. Saf:Sac (end of run)")
+
+            # every day of every run
+            scatter_vs_fs(lambda res: res["Maf_ruts"],
+                          "Active-layer fines mass in ruts, Maf [kg/node]",
+                          "fs vs. Maf (all days)", per_day=True)
+            scatter_vs_fs(lambda res: res["faf_ratio_ruts"],
+                          "Saf:Sac in ruts [-]",
+                          "fs vs. Saf:Sac (all days)", per_day=True)
+
         else:
             print("\nSkipped additional metric sweeps: this PARAM_SWEEP isn't a single "
                   "SWEEP_PARAM range (e.g. you're using the 'several different "
@@ -543,10 +589,10 @@ if __name__ == "__main__":
         # TWO PARAMETER SWEEP
         # =========================================================================
         GRID_PARAM_1 = "u_ps"
-        GRID_VALUES_1 = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5]
+        GRID_VALUES_1 = [2e-3, 2e-4, 2e-5]
  
         GRID_PARAM_2 = "truck_num_ini"
-        GRID_VALUES_2 = [1, 2, 3, 4, 5, 7, 9, 10]
+        GRID_VALUES_2 = [1, 2, 3, 5, 7, 10, 20, 30, 40, 50]
  
         N_REALIZATIONS_PER_GRID_CELL = 10   # same role as N_REALIZATIONS_PER_SETTING
 
@@ -578,61 +624,169 @@ if __name__ == "__main__":
                 runs.append(res)
             grid_results[(params[GRID_PARAM_1], params[GRID_PARAM_2])] = runs
 
-        # total road mass per realization, for every (v1, v2) setting
-        grid_mass = {
-            key: np.array([r["total_road_mass"].sum() for r in runs])
-            for key, runs in grid_results.items()
-        }
+        # =====================================================================
+        # RESULTS -- same style as the single-parameter sweep:
+        #   thin line per seed + bold mean line, one colour per GRID_PARAM_1 value,
+        #   GRID_PARAM_2 on the x-axis.
+        # =====================================================================
+        cmap = plt.get_cmap("viridis")
+        colors = {v1: cmap(i / max(len(GRID_VALUES_1) - 1, 1))
+                  for i, v1 in enumerate(GRID_VALUES_1)}
 
-        # ---- log-log plot: one line per GRID_PARAM_1 value, with power-law fits ----
-        all_grid_y = np.concatenate(list(grid_mass.values()))
-        threshold_estimates = {}
-        if all(v2 > 0 for v2 in GRID_VALUES_2) and all(all_grid_y > 0):
-            fig, ax = plt.subplots(figsize=(9, 6))
-            cmap = plt.get_cmap("viridis")
-            for i1, v1 in enumerate(GRID_VALUES_1):
-                arrs = [grid_mass[(v1, v2)] for v2 in GRID_VALUES_2]
-                means = np.array([a.mean() for a in arrs])
-                sems = np.array([a.std(ddof=1) / np.sqrt(len(a)) for a in arrs])
-                color = cmap(i1 / max(len(GRID_VALUES_1) - 1, 1))
-                ax.errorbar(GRID_VALUES_2, means, yerr=sems, marker="o", color=color,
-                            capsize=3, elinewidth=1, linestyle="none")
+        def cell_values(get_value):
+            """{(v1, v2): np.array over seeds} for any per-run scalar."""
+            return {key: np.array([get_value(r) for r in runs], dtype=float)
+                    for key, runs in grid_results.items()}
 
-                # per-line power-law fit: mass = a * GRID_PARAM_2^b
-                log_x = np.log10(GRID_VALUES_2)
-                log_y = np.log10(means)
-                b_fit, log_a_fit = np.polyfit(log_x, log_y, 1)
-                a_fit = 10 ** log_a_fit
-                log_y_pred = b_fit * log_x + log_a_fit
-                ss_res = np.sum((log_y - log_y_pred) ** 2)
-                ss_tot = np.sum((log_y - log_y.mean()) ** 2)
-                r_sq = 1 - ss_res / ss_tot if ss_tot > 0 else float("nan")
-                x_line = np.array([min(GRID_VALUES_2), max(GRID_VALUES_2)])
-                ax.plot(x_line, a_fit * x_line ** b_fit, color=color, linestyle="--",
-                        label=f"{GRID_PARAM_1}={v1:.1e} (b={b_fit:.3g}, R²={r_sq:.3f})")
-
-            ax.set_xscale("log")
-            ax.set_yscale("log")
-            ax.set_xlabel(f"{GRID_PARAM_2} (log scale)")
-            ax.set_ylabel("Mean total road mass [kg] (log scale, error bars = SEM)")
-            ax.set_title(f"Sediment output vs. {GRID_PARAM_2}, by {GRID_PARAM_1} -- log-log")
+        def plot_grid_metric(get_value, ylabel, title, logy=False, hline=None, hline_label=None):
+            vals = cell_values(get_value)
+            fig, ax = plt.subplots(figsize=(8, 6))
+            for v1 in GRID_VALUES_1:
+                arr = np.array([vals[(v1, v2)] for v2 in GRID_VALUES_2])   # (n_v2, n_seeds)
+                for s in range(arr.shape[1]):
+                    ax.plot(GRID_VALUES_2, arr[:, s], color=colors[v1], alpha=0.2, linewidth=0.8)
+                ax.plot(GRID_VALUES_2, np.nanmean(arr, axis=1), color=colors[v1],
+                        marker="o", linewidth=2, label=f"{GRID_PARAM_1}={v1:.1e}")
+            if hline is not None:
+                ax.axhline(hline, color="black", linestyle="--", linewidth=1, label=hline_label)
+            if logy:
+                ax.set_yscale("log")
+            ax.set_xlabel(GRID_PARAM_2)
+            ax.set_ylabel(ylabel)
+            ax.set_title(f"{title} vs. {GRID_PARAM_2}, by {GRID_PARAM_1}")
             ax.legend(fontsize=8)
             plt.tight_layout()
             plt.show()
-        else:
-            print(f"\nSkipped log-log grid plot: {GRID_PARAM_2} or total road mass includes "
-                  f"zero/negative values, which can't be shown on a log scale.")
 
-        # ---- estimated threshold (biggest jump between neighboring GRID_PARAM_2 values) ----
+        def plot_grid_loglog(get_value, ylabel, title):
+            """Log-log, per-seed lines + mean, and a power-law fit per GRID_PARAM_1 value
+            (fit to every individual realization, like the single-parameter sweep)."""
+            vals = cell_values(get_value)
+            fig, ax = plt.subplots(figsize=(8, 6))
+            x_all = np.array(GRID_VALUES_2, dtype=float)
+            for v1 in GRID_VALUES_1:
+                arr = np.array([vals[(v1, v2)] for v2 in GRID_VALUES_2])   # (n_v2, n_seeds)
+                for s in range(arr.shape[1]):
+                    ax.plot(x_all, arr[:, s], color=colors[v1], alpha=0.2, linewidth=0.8)
+                label = f"{GRID_PARAM_1}={v1:.1e}"
+                ax.plot(x_all, np.nanmean(arr, axis=1), color=colors[v1], marker="o",
+                        linewidth=2, label=label)
+                xs = np.repeat(x_all, arr.shape[1]); ys = arr.ravel()
+                ok = np.isfinite(ys) & (ys > 0) & (xs > 0)
+                if ok.sum() >= 3 and np.unique(xs[ok]).size >= 2:
+                    b, log_a = np.polyfit(np.log10(xs[ok]), np.log10(ys[ok]), 1)
+                    pred = b * np.log10(xs[ok]) + log_a
+                    ss_tot = np.sum((np.log10(ys[ok]) - np.log10(ys[ok]).mean()) ** 2)
+                    r2 = 1 - np.sum((np.log10(ys[ok]) - pred) ** 2) / ss_tot if ss_tot > 0 else np.nan
+                    xl = np.array([x_all.min(), x_all.max()])
+                    ax.plot(xl, 10 ** log_a * xl ** b, color=colors[v1], linestyle="--",
+                            label=f"   fit: b={b:.3g}, R²={r2:.3f}")
+                else:
+                    print(f"  (log-log: skipped fit for {GRID_PARAM_1}={v1:g} -- zero/negative values)")
+            ax.set_xscale("log"); ax.set_yscale("log")
+            ax.set_xlabel(f"{GRID_PARAM_2} (log scale)")
+            ax.set_ylabel(f"{ylabel} (log scale)")
+            ax.set_title(f"{title} vs. {GRID_PARAM_2}, by {GRID_PARAM_1} -- log-log")
+            ax.legend(fontsize=7)
+            plt.tight_layout()
+            plt.show()
+
+        def plot_grid_heatmap(get_value, label, title):
+            """Mean over seeds for every (GRID_PARAM_1, GRID_PARAM_2) cell."""
+            vals = cell_values(get_value)
+            M = np.array([[np.nanmean(vals[(v1, v2)]) for v2 in GRID_VALUES_2]
+                          for v1 in GRID_VALUES_1])
+            fig, ax = plt.subplots(figsize=(1.0 + 0.8 * len(GRID_VALUES_2), 1.5 + 0.6 * len(GRID_VALUES_1)))
+            im = ax.imshow(M, origin="lower", aspect="auto", cmap="viridis")
+            ax.set_xticks(range(len(GRID_VALUES_2))); ax.set_xticklabels([f"{v:g}" for v in GRID_VALUES_2])
+            ax.set_yticks(range(len(GRID_VALUES_1))); ax.set_yticklabels([f"{v:.0e}" for v in GRID_VALUES_1])
+            for i in range(M.shape[0]):
+                for j in range(M.shape[1]):
+                    ax.text(j, i, f"{M[i, j]:.3g}", ha="center", va="center", fontsize=7,
+                            color="white" if M[i, j] < np.nanmean(M) else "black")
+            fig.colorbar(im, ax=ax, label=label)
+            ax.set_xlabel(GRID_PARAM_2); ax.set_ylabel(GRID_PARAM_1)
+            ax.set_title(title)
+            plt.tight_layout()
+            plt.show()
+
+        # ------ summary table (mean +/- std over seeds for every cell) ------
+        tot = cell_values(lambda r: r["total_road_mass"].sum())
+        cut = cell_values(lambda r: r["cum_road_mass_change_oft"][-1])
+        print(f"\n--- Two-parameter sweep summary ({N_REALIZATIONS_PER_GRID_CELL} realizations each) ---")
+        print(f"{GRID_PARAM_1:>12}{GRID_PARAM_2:>16}{'Mean total':>12}{'Std':>9}{'Mean cutslope':>15}{'Std':>9}")
         for v1 in GRID_VALUES_1:
-            means = [grid_mass[(v1, v2)].mean() for v2 in GRID_VALUES_2]
-            jump_idx = np.argmax(np.diff(means))
-            threshold_estimates[v1] = (GRID_VALUES_2[jump_idx] + GRID_VALUES_2[jump_idx + 1]) / 2
+            for v2 in GRID_VALUES_2:
+                print(f"{v1:>12.2e}{v2:>16g}{np.nanmean(tot[(v1, v2)]):>12.2f}{np.nanstd(tot[(v1, v2)]):>9.2f}"
+                      f"{np.nanmean(cut[(v1, v2)]):>15.2f}{np.nanstd(cut[(v1, v2)]):>9.2f}")
 
+        # ------ sediment output: linear, log-log with fits, and heatmaps ------
+        f_total = lambda r: r["total_road_mass"].sum()
+        f_cut = lambda r: r["cum_road_mass_change_oft"][-1]
+        plot_grid_metric(f_total, "Total road mass, water-transported [kg]", "Total road mass")
+        plot_grid_metric(f_cut, "Cutslope-only road mass [kg]", "Cutslope-only mass")
+        plot_grid_loglog(f_total, "Total road mass [kg]", "Total road mass")
+        plot_grid_loglog(f_cut, "Cutslope-only road mass [kg]", "Cutslope-only mass")
+        plot_grid_heatmap(f_total, "Mean total road mass [kg]", "Mean total road mass")
+        plot_grid_heatmap(f_cut, "Mean cutslope-only mass [kg]", "Mean cutslope-only mass")
+
+        # ------ estimated threshold (biggest jump between neighbouring GRID_PARAM_2 values) ------
         print(f"\n--- Estimated {GRID_PARAM_2} threshold, by {GRID_PARAM_1} ---")
         print(f"{GRID_PARAM_1:>14}{'estimated threshold':>22}")
-        for v1, thresh in threshold_estimates.items():
-            print(f"{v1:>14.1e}{thresh:>22.2f}")
+        for v1 in GRID_VALUES_1:
+            means = [np.nanmean(tot[(v1, v2)]) for v2 in GRID_VALUES_2]
+            j = int(np.argmax(np.diff(means)))
+            print(f"{v1:>14.1e}{(GRID_VALUES_2[j] + GRID_VALUES_2[j + 1]) / 2:>22.2f}")
+
+        # ------ all the other metrics, same set as the single-parameter sweep ------
+        def share(num_key):
+            return lambda r: r[num_key] / r["sediment_added_kg"] if r["sediment_added_kg"] > 0 else np.nan
+
+        mm = lambda key: (lambda r: (r[key][-1] - r[key][0]) / (nrows * ncols) * 1000)
+
+        GRID_METRICS = [
+            # (function, ylabel, title)
+            (lambda r: r["Maf"][-1] / r["Ma"][-1], "Fines fraction in active layer [-]", "Active-layer fines fraction"),
+            (lambda r: r["fine_sediment_pumped_kg"], "Fine sediment pumped [kg]", "Fine sediment pumped"),
+            (lambda r: r["fine_sediment_scattered_kg"], "Fine sediment scattered [kg]", "Fine sediment scattered"),
+            (lambda r: r["sediment_added_kg"], "Sediment added to active layer [kg]", "Sediment added"),
+            (share("fine_sediment_pumped_kg"), "Pumped / total added [-]", "Pumped share of added sediment"),
+            (share("fine_sediment_scattered_kg"), "Scattered / total added [-]", "Scattered share of added sediment"),
+            (lambda r: r["cum_road_elev_change_dz"][-1], "Cumulative elevation change [m]", "Net road elevation change"),
+            (mm("sa_arr"), "Active-layer depth change [mm]", "Active-layer depth change"),
+            (mm("ss_arr"), "Surfacing-layer depth change [mm]", "Surfacing-layer depth change"),
+            (mm("sb_arr"), "Ballast-layer depth change [mm]", "Ballast-layer depth change"),
+            (lambda r: r["road_shear_cum_arr"][-1], "Fraction of road exceeding tau_c [-]", "Shear-stress exceedance"),
+            (lambda r: r["avg_n_road"][-1], "Mean roughness, full road [-]", "Roughness"),
+            (lambda r: r["fs_avg_ruts"][-1], "Mean shear partitioning fs, ruts only [-]", "Shear partitioning (ruts)"),
+            (lambda r: r["tpe_load_ruts"][-1], "Cumulative TPE load to ruts [kg]", "TPE sediment load to ruts"),
+        ]
+        for fn, ylabel, title in GRID_METRICS:
+            plot_grid_metric(fn, ylabel, title)
+
+        # peak ruts shear stress, with the tau_c reference line (0.146 unless you swept tau_c_road)
+        plot_grid_metric(lambda r: np.max(r["avg_shear_stress_ruts"]),
+                         "Peak mean shear stress, ruts only [Pa]", "Peak ruts shear stress",
+                         hline=0.146, hline_label=r"$\tau_c$ = 0.146")
+
+        # ruts-only layer states (need the ruts-only keys added to the core)
+        _first = next(iter(grid_results.values()))[0]
+        if "Maf_ruts" in _first:
+            RUTS_METRICS = [
+                (lambda r: r["Maf_ruts"][-1] / (r["Maf_ruts"][-1] + r["Mac_ruts"][-1]),
+                 "Fines mass fraction, active layer, ruts [-]", "Active-layer fines fraction (ruts)"),
+                (lambda r: r["Msf_ruts"][-1] / (r["Msf_ruts"][-1] + r["Msc_ruts"][-1]),
+                 "Fines mass fraction, surfacing layer, ruts [-]", "Surfacing-layer fines fraction (ruts)"),
+                (lambda r: r["faf_ratio_ruts"][-1], "Saf:Sac in ruts [-]", "Active-layer Saf:Sac (ruts)"),
+                (lambda r: r["Maf_ruts"][-1] - r["rut_ini"]["Maf_ruts"],
+                 "Active-layer fines mass change in ruts [kg/node]", "Active-layer fines change (ruts)"),
+                (lambda r: r["Msc_ruts"][-1] - r["rut_ini"]["Msc_ruts"],
+                 "Surfacing-layer coarse mass change in ruts [kg/node]", "Surfacing-layer coarse change (ruts)"),
+            ]
+            for fn, ylabel, title in RUTS_METRICS:
+                plot_grid_metric(fn, ylabel, title)
+        else:
+            print("\n(Skipped ruts-only layer plots: this core doesn't save the *_ruts keys yet.)")
  
 #%%
 # ------ optional: view a road cross-section for one specific seed ------
@@ -642,7 +796,7 @@ if __name__ == "__main__":
 #
 # From the main ensemble (baseline parameters, whatever PARAM_OVERRIDES was):
 seed_to_view = 5
-PARAM_OVERRIDES = {"scat_loss": 8e-5, "u_ps": 2e-1, "compression": 7e-3, "S": 0.10}
+PARAM_OVERRIDES = {"scat_loss": 8e-4, "u_ps": 2e-4, "compression": 7e-2, "S": 0.10}
 detailed = run_realization(seed=seed_to_view, run_duration=SWEEP_RUN_DURATION,
                             save_plots=False, verbose=True, return_grid=True,
                             rainfall_source="historical", **PARAM_OVERRIDES)
