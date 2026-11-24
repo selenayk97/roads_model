@@ -17,7 +17,7 @@ from oft_model_core import *
 # between settings aren't confounded by also getting different rainfall).
 # ==========================================================================
 if __name__ == "__main__":
-    N_REALIZATIONS_PER_SETTING = 100   # rainfall/grid realizations per parameter setting
+    N_REALIZATIONS_PER_SETTING = 3   # rainfall/grid realizations per parameter setting
     SWEEP_RUN_DURATION = 30
 
     # Rainfall source for the sweep
@@ -42,21 +42,15 @@ if __name__ == "__main__":
     # truck_num_ini, n_c, n_f, d50_road, F_af0, F_bc0, F_sf0, compression, u_ps, S, u_pb
     # rain_zero_prob, rain_lam, rain_duration_mean
     # =========================================================================
-    RUN_SINGLE_PARAM_SWEEP =True         # set False to skip the SWEEP_PARAM sweep below
-    RUN_COMPRESSION_THRESHOLD_GRID = False  # set True to run the compression x truck_num_ini grid sweep
+    RUN_SINGLE_PARAM_SWEEP =False         # set False to skip the SWEEP_PARAM sweep below
+    RUN_TWO_PARAM_SWEEP = True  # set True to run the two parameter sweep
  
     if RUN_SINGLE_PARAM_SWEEP:
 
-        SWEEP_PARAM = "truck_num_ini"  # the run_realization() keyword argument to varyy
+        SWEEP_PARAM = "S"  # the run_realization() keyword argument to varyy
     #may or may not have to update code with type as int (truck_num for example)
-        SWEEP_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30, 40, 50]
-        #SWEEP_VALUES = [1e-4, 1e-3, 1e-2]  # the values to test it at
-        #PARAM_OVERRIDES = {"F_af0": 0.85}
-        #PARAM_OVERRIDES = {"F_af0": 0.25}
-        #PARAM_OVERRIDES = {"u_ps": 0}
-        #PARAM_OVERRIDES = {"scat_loss": 8e-4, "compression":7e-2, "u_ps": 2e-3, "S": 0.10}
-        PARAM_OVERRIDES = {"scat_loss": 8e-4, "compression":7e-2, "S": 0.05, "u_ps": 2e-3}
-        #PARAM_OVERRIDES = {"scat_loss": 8e-5}
+        SWEEP_VALUES = [0.05, 0.13]  # the values to test it at
+        PARAM_OVERRIDES = {"truck_num_ini": 50}
 
         PARAM_SWEEP = [
          {"name": f"{SWEEP_PARAM}={v:g}", SWEEP_PARAM: v, **PARAM_OVERRIDES}
@@ -76,22 +70,97 @@ if __name__ == "__main__":
     # ]
 
         sweep_results = {}
+        xsec_results = {}     # name -> list of per-seed cross-section / rut-depth data
+        XSEC_ROW = 100        # must match the row stored in xsec_pre in the core
+        RUT_COLS = {"left rut": (18, 32), "right rut": (33, 47)}   # same windows as `ruts` in the core
+
         for params in PARAM_SWEEP:
             name = params.get("name", "unnamed")
             kwargs = {k: v for k, v in params.items() if k != "name"}
             print(f"\n=== Parameter setting: {name} ({kwargs if kwargs else 'defaults'}) ===")
 
             runs = []
+            xsecs = []
             for i in range(N_REALIZATIONS_PER_SETTING):
             # same seed pool (0..N-1) reused for every parameter setting,
             # so each setting sees the same set of rainfall/noise draws
                 res = run_realization(
                     seed=i, run_duration=SWEEP_RUN_DURATION,
-                    save_plots=False, verbose=False, return_grid=False,
+                    save_plots=False, verbose=False, return_grid=True,
                     rainfall_source=SWEEP_RAINFALL_SOURCE, **kwargs,
                 )
+
+                # ---- cross-section + rut depth, taken from this run's final grid ----
+                mg = res["mg"]
+                nodes = mg.nodes[XSEC_ROW, :].flatten()
+                post = mg.at_node["topographic__elevation"][nodes].copy()
+                pre = res["xsec_pre"]
+                lowering = pre - post                       # + = lower than start
+                xsecs.append({
+                    "x": res["X"][XSEC_ROW].copy(), "pre": pre.copy(), "post": post,
+                    "lowering": lowering,
+                    "depth_max":  {r: lowering[c0:c1].max()  * 1000 for r, (c0, c1) in RUT_COLS.items()},
+                    "depth_mean": {r: lowering[c0:c1].mean() * 1000 for r, (c0, c1) in RUT_COLS.items()},
+                })
+                # drop the big grid objects so 10 realizations x many settings stay small
+                for k in ("mg", "X", "xsec_pre", "active_init", "surfacing_init", "ballast_init"):
+                    res.pop(k, None)
+
                 runs.append(res)
             sweep_results[name] = runs
+            xsec_results[name] = xsecs
+
+        # ------ cross-section + rut depth across parameter settings ------
+        xs_names = list(xsec_results.keys())
+        colors = plt.cm.viridis(np.linspace(0, 0.9, len(xs_names)))
+        CROP = slice(10, 55)
+        first = xsec_results[xs_names[0]][0]
+
+        print(f"\n--- Rut depth at row {XSEC_ROW}, mm lower than start "
+              f"({N_REALIZATIONS_PER_SETTING} realizations, mean +/- std) ---")
+        print(f"{'Setting':<28}{'Left max':>14}{'Right max':>14}{'Left mean':>14}{'Right mean':>14}")
+        for n in xs_names:
+            g = lambda key, r: np.array([d[key][r] for d in xsec_results[n]])
+            print(f"{n:<28}"
+                  f"{g('depth_max','left rut').mean():>8.2f}+/-{g('depth_max','left rut').std():<4.1f}"
+                  f"{g('depth_max','right rut').mean():>8.2f}+/-{g('depth_max','right rut').std():<4.1f}"
+                  f"{g('depth_mean','left rut').mean():>8.2f}+/-{g('depth_mean','left rut').std():<4.1f}"
+                  f"{g('depth_mean','right rut').mean():>8.2f}+/-{g('depth_mean','right rut').std():<4.1f}")
+
+        fig, ax = plt.subplots(1, 3, figsize=(18, 5), gridspec_kw={"width_ratios": [2, 2, 1.3]})
+
+        # left: cross-section, solid = after, dashed = each setting's own starting surface
+        for n, c in zip(xs_names, colors):
+            d = xsec_results[n][0]                       # seed 0
+            ax[0].plot(d["x"][CROP], d["pre"][CROP], "--", color=c, alpha=0.6)
+            ax[0].plot(d["x"][CROP], d["post"][CROP], color=c, label=n)
+            # middle: elevation change (ruts go down, berms go up)
+            ax[1].plot(d["x"][CROP], -d["lowering"][CROP] * 1000, color=c, label=n)
+        ax[0].set_title(f"Cross-section, row {XSEC_ROW} (seed 0)\nsolid = after, dashed = start")
+        ax[0].set_xlabel("x (m)"); ax[0].set_ylabel("elevation (m)"); ax[0].legend(fontsize=8)
+
+        ax[1].set_title("Change in elevation from start (ruts go down, berms go up)")
+        ax[1].set_xlabel("x (m)"); ax[1].set_ylabel("elevation change (mm)")
+        ax[1].axhline(0, color="gray", lw=0.8)
+        ax[1].text(0.02, 0.04, "lower than start", transform=ax[1].transAxes, color="gray")
+        ax[1].text(0.02, 0.93, "higher than start", transform=ax[1].transAxes, color="gray")
+        ax[1].legend(fontsize=8)
+        first = xsec_results[xs_names[0]][0]
+        for rut, (c0, c1) in RUT_COLS.items():
+            ax[1].axvspan(first["x"][c0], first["x"][c1 - 1], color="gray", alpha=0.08)
+
+        # right: max rut depth (positive number) by setting, mean +/- std across realizations
+        w = 0.8 / len(RUT_COLS)
+        for k, rut in enumerate(RUT_COLS):
+            m = [np.mean([d["depth_max"][rut] for d in xsec_results[n]]) for n in xs_names]
+            s = [np.std([d["depth_max"][rut] for d in xsec_results[n]]) for n in xs_names]
+            ax[2].bar(np.arange(len(xs_names)) + k * w, m, w, yerr=s, capsize=3, label=rut)
+        ax[2].set_xticks(np.arange(len(xs_names)) + w / 2)
+        ax[2].set_xticklabels(xs_names, rotation=30, ha="right")
+        ax[2].set_ylabel("max rut depth (mm)"); ax[2].set_title("Rut depth by setting")
+        ax[2].legend()
+
+        plt.tight_layout(); plt.show()
 
         # ------ compare total_road_mass across parameter settings ------
         sweep_labels = list(sweep_results.keys())
@@ -403,7 +472,7 @@ if __name__ == "__main__":
                 color = cmap(seed_idx / max(n_seeds - 1, 1))
                 ax.plot(x, values_by_setting[:, seed_idx], color=color, alpha=0.8,
                         marker="o", markersize=3, linewidth=1, label=f"seed {seed_idx}")
-            ax.axhline(0.146, color="black", linestyle="--", linewidth=1, label=r"$\tau_c$ = 0.146")
+            ax.axhline(0.03, color="black", linestyle="--", linewidth=1, label=r"$\tau_c$ = 0.03") #UPDATE TAU_C
             ax.set_xlabel(SWEEP_PARAM)
             ax.set_ylabel("Peak mean shear stress, ruts only [Pa]")
             ax.set_title("Peak mean shear stress vs. truck_num_ini")
@@ -493,7 +562,7 @@ if __name__ == "__main__":
                     ax.plot(range(res["run_duration"]), res["phi_f_a_ruts_min"], color=color,
                             alpha=0.4, linewidth=0.8,
                             label=name if seed_idx == 0 else None)  # one legend entry per setting
-            ax.axhline(0.31, color="black", linestyle="--", linewidth=1, label="phi_limit = 0.31")
+            ax.axhline(0.28, color="black", linestyle="--", linewidth=1, label="phi_limit = 0.28") #UPDATE PHI LIMIT
             ax.set_xlabel("Day")
             ax.set_ylabel("Min Active-layer fine porosity in ruts [-]")
             ax.set_title("Porosity decay vs. day, all settings and seeds")
@@ -584,17 +653,17 @@ if __name__ == "__main__":
                   "SWEEP_PARAM range (e.g. you're using the 'several different "
                   "parameters at once' style), so there's no single x-axis to plot against.")
                   
-    if RUN_COMPRESSION_THRESHOLD_GRID:
+    if RUN_TWO_PARAM_SWEEP:
         # =========================================================================
         # TWO PARAMETER SWEEP
         # =========================================================================
         GRID_PARAM_1 = "u_ps"
-        GRID_VALUES_1 = [2e-3, 2e-4, 2e-5]
+        GRID_VALUES_1 = np.linspace(2.5e-6, 2.5e-3, 10)
  
         GRID_PARAM_2 = "truck_num_ini"
-        GRID_VALUES_2 = [1, 2, 3, 5, 7, 10, 20, 30, 40, 50]
+        GRID_VALUES_2 = [1, 2, 3, 4, 6, 8, 10, 20, 30, 40, 50]
  
-        N_REALIZATIONS_PER_GRID_CELL = 10   # same role as N_REALIZATIONS_PER_SETTING
+        N_REALIZATIONS_PER_GRID_CELL = 5   # same role as N_REALIZATIONS_PER_SETTING
 
         # one flat PARAM_SWEEP-style list: every combination of the two parameters
         GRID_SWEEP = [
@@ -764,10 +833,10 @@ if __name__ == "__main__":
         for fn, ylabel, title in GRID_METRICS:
             plot_grid_metric(fn, ylabel, title)
 
-        # peak ruts shear stress, with the tau_c reference line (0.146 unless you swept tau_c_road)
+        # peak ruts shear stress, with the tau_c reference line 
         plot_grid_metric(lambda r: np.max(r["avg_shear_stress_ruts"]),
                          "Peak mean shear stress, ruts only [Pa]", "Peak ruts shear stress",
-                         hline=0.146, hline_label=r"$\tau_c$ = 0.146")
+                         hline=0.03, hline_label=r"$\tau_c$ = 0.03") #UPDATE TAU_C
 
         # ruts-only layer states (need the ruts-only keys added to the core)
         _first = next(iter(grid_results.values()))[0]
@@ -795,8 +864,8 @@ if __name__ == "__main__":
 # return_grid=True so the grid is available to plot from.
 #
 # From the main ensemble (baseline parameters, whatever PARAM_OVERRIDES was):
-seed_to_view = 5
-PARAM_OVERRIDES = {"scat_loss": 8e-4, "u_ps": 2e-4, "compression": 7e-2, "S": 0.10}
+seed_to_view = 1
+PARAM_OVERRIDES = {"long_var":"both"}
 detailed = run_realization(seed=seed_to_view, run_duration=SWEEP_RUN_DURATION,
                             save_plots=False, verbose=True, return_grid=True,
                             rainfall_source="historical", **PARAM_OVERRIDES)
@@ -832,5 +901,45 @@ display(Image(filename=os.path.join(PROJECT_ROOT, "output/plots.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "output/subplots.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "output/subplots_h.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "output/subplots_f.gif")))
+
+# %%
+import numpy as np, matplotlib.pyplot as plt
+from oft_model_core import run_realization
+
+TRUCKS, DAYS, SEEDS = 10, 30, range(5)
+AMPS = [0.05, 0.15, 0.30]
+LV = "both"            # or "F_af0" / "both"
+COLS = {"left track": 25, "right track": 40}   # middle of each rut window
+
+def cutslope(r):
+    return (r["mass_ditch_inflow"] + r["mass_ditch_rut_outflow"]).sum()
+
+def elev(r):
+    mg = r["mg"]; return mg.at_node["topographic__elevation"].reshape(mg.shape)
+
+kw = dict(run_duration=DAYS, truck_num_ini=TRUCKS, verbose=False)
+
+# baseline (seed 0, with grid) and cutslope for all seeds
+base0 = run_realization(0, return_grid=True, long_var=None, **kw)
+base_cs = [cutslope(run_realization(s, long_var=None, **kw)) for s in SEEDS]
+
+fig, ax = plt.subplots(1, 3, figsize=(16, 4.5), gridspec_kw={"width_ratios": [2, 2, 1.3]})
+cs_mean, cs_sd = [np.mean(base_cs)], [np.std(base_cs)]
+
+for amp in AMPS:
+    r0 = run_realization(0, return_grid=True, long_var=LV, long_var_amp=amp, **kw)
+    dz = (elev(r0) - elev(base0)) * 1000          # mm; same noise cancels out
+    for a, (name, c) in zip(ax[:2], COLS.items()):
+        a.plot(dz[:, c], label=f"amp {amp:g}")
+        a.set_title(f"{name}: elevation change vs. baseline")
+        a.set_xlabel("row (along road)"); a.set_ylabel("change from baseline, dz (mm)")
+    cs = [cutslope(run_realization(s, long_var=LV, long_var_amp=amp, **kw)) for s in SEEDS]
+    cs_mean.append(np.mean(cs)); cs_sd.append(np.std(cs))
+
+ax[0].legend()
+ax[2].errorbar([0] + AMPS, cs_mean, yerr=cs_sd, fmt="o-", capsize=3)
+ax[2].set_xlabel("amplitude"); ax[2].set_ylabel("cutslope sediment (kg)")
+ax[2].set_title("Effect on sediment")
+plt.tight_layout(); plt.show()
 
 # %%

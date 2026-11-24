@@ -22,7 +22,7 @@ from utilities.erodible_grid import Erodible_Grid
 #==================================
 # SPECIFY RUN DURATION
 #==================================
-run_duration = 120 #[days]; ~4 months
+run_duration = 30 #[days]; ~4 months
 
 #==================================
 # PHYSICAL CONSTANTS
@@ -46,7 +46,7 @@ rain_gauge = rain_gauge_list[6]
 #Call parameters from .csv file
 parameters = pd.read_csv("input/parameters_WY2024.csv")
 site_params = parameters.loc[parameters["Site Name"] == site_name].iloc[0]
-S = site_params["Road Gradient"]/100
+S = 0.05
 porosity_c = 0.35
 porosity_f = 0.35
 
@@ -61,15 +61,42 @@ intensity_index = 64
 seed = 0
 np.random.seed(seed)
 
+#%%
 #==================================
 # RAINFALL INTENSITY AND DURATION
 #==================================
 #Read in actual data and index for specified rain gauge
 #and starting index
-intensity = pd.read_csv("input/WY2023_RG_daily_intensity.csv")
-intensity_run_dur = intensity[rain_gauge].iloc[intensity_index:].values
-dt_hours = pd.read_csv("input/WY2023_RG_daily_dt.csv")
-dt_hours_run_dur = dt_hours[rain_gauge].iloc[intensity_index:].values 
+#intensity = pd.read_csv("input/WY2023_RG_daily_intensity.csv")
+#intensity_run_dur = intensity[rain_gauge].iloc[intensity_index:].values
+#dt_hours = pd.read_csv("input/WY2023_RG_daily_dt.csv")
+#dt_hours_run_dur = dt_hours[rain_gauge].iloc[intensity_index:].values 
+
+data = pd.read_csv("/Users/goddamnit/github/roads_model/input/Case Low.csv")
+
+def find_col(df, keyword):
+        matches = [c for c in df.columns if keyword.lower() in c.lower()]
+        if not matches:
+            raise KeyError(f"No column containing '{keyword}' found. Actual columns: {df.columns.tolist()}")
+        return matches[0]
+
+intensity_col = find_col(data, "intensity")
+dt_col_name = find_col(data, "dt")
+
+data["_date"] = pd.to_datetime(data["Day"]).dt.date
+step_hours = data[dt_col_name].iloc[0] / 60  # this file's row spacing (60 -> 1 hour/row)
+
+daily = data.groupby("_date").apply(
+    lambda g: pd.Series({
+            "depth_mm": (g[intensity_col] * step_hours).sum(),
+            "wet_hours": (g[intensity_col] > 0).sum() * step_hours,
+        })
+    ).reset_index()
+
+daily["avg_intensity"] = (daily["depth_mm"] / daily["wet_hours"].replace(0, np.nan)).fillna(0)
+
+intensity_run_dur = daily["avg_intensity"].values
+dt_hours_run_dur = daily["wet_hours"].values
 
 #Rainfall data for equilibrium run
 #(uncomment lines 71-74; comment other rainfall data lines)
@@ -95,6 +122,7 @@ dt_hours_run_dur = dt_hours[rain_gauge].iloc[intensity_index:].values
 #Convert to dt to days
 dt = np.array(dt_hours_run_dur)/24
 
+#%%
 #==================================
 # INITIALIZE ROAD LAYER DEPTHS
 #==================================
@@ -105,7 +133,7 @@ Sb_ini = 2    # ballast depth in m
 #==================================
 # NUMBER OF TRUCK PASSES
 #==================================
-truck_num_ini = 7
+truck_num_ini = 50
 
 #==================================
 # ROUGHNESS VALUES
@@ -116,9 +144,14 @@ n_f = 0.015
 #==================================
 # DEFINE D50, D95, AND TAU_C
 #==================================
-d50_road = 0.0001 # [m] 
-tau_c_road = 0.146
-d95=0.019
+d50 = [0.00001,0.000025,0.000035,0.000045, 0.0001] #[m] 
+tau_c_julien = [0.071, 0.088, 0.106, 0.146] #[Pa]
+tau_c_03 = [0.005,0.012,0.017,0.022,0.049] #[Pa]
+tau_c_05 = [0.008,0.020,0.028,0.036,0.081] #[Pa]
+
+d50_road = d50[0]
+tau_c_road = tau_c_05[3]
+d95=0.019 #[m]
 
 # %% 
 # CREATE GRID; ADD FIELDS; ADD RANDOM NOISE
@@ -129,7 +162,7 @@ cell_spacing = 0.1475 # cell width or length dimension in meters
 cell_area = cell_spacing**2
 nrows = 540 # number of rows in the grid
 ncols = 65  # number of columns in the grid (NO DITCH)
-
+row = 16
 #We're using half tire width for node spacing
 center = int(np.ceil(ncols/2-1))
 half_width = 7 
@@ -158,7 +191,7 @@ ball_depth = mg.add_ones('ballast__depth', at='node')
 ball_depth *= Sb_ini
 
 # %% Pre-define location indices
-ruts = [mg.nodes[1:-1, 26-8:40-8], mg.nodes[1:-1, 41-8:55-8]]
+ruts = [mg.nodes[1:-1, center-half_width-3:center-4], mg.nodes[1:-1, center+5:center+half_width+4]]#[mg.nodes[1:-1, 26-8:40-8], mg.nodes[1:-1, 41-8:55-8]]
 half_road = mg.nodes[1:-1, 1:33]
 full_road = mg.core_nodes
 
@@ -176,7 +209,7 @@ X = mg.node_x.reshape(mg.shape)
 Y = mg.node_y.reshape(mg.shape)
 Z = z.reshape(mg.shape)
 
-xsec_pre = mg.at_node['topographic__elevation'][mg.nodes[100,:].flatten()].copy()
+xsec_pre = mg.at_node['topographic__elevation'][mg.nodes[row,:].flatten()].copy()
 #%% 
 # PREP OUTPUT ARRAYS/LISTS
 #==================================
@@ -185,6 +218,8 @@ intensity_arr=[]
 dt_arr = []
 dz_arr=[]
 dz_arr_cum = []
+
+phi_f_a_ruts_min = []# np.zeros(run_duration)
 
 #Depths for each layer
 sa_arr = np.zeros(run_duration)
@@ -267,13 +302,15 @@ tpe = TruckPassErosion(
                     half_width,
                     full_tire, 
                     truck_num=truck_num_ini,
-                    F_af0 = 0.85, 
+                    F_af0 = 0.5, 
                     F_sf0 = 1, 
                     F_bc0 = 0.5, 
-                    scat_loss=8e-4, 
+                    scat_loss=8e-5, 
                     porosity_c=porosity_c, 
                     porosity_f=porosity_f,
-                    rand_seed=seed,
+                    compression=7e-3,
+                    phi_limit=0.28, long_var=None, long_var_amp=0.05,
+                    long_var_harmonics=(4, 5), long_var_phases=(0.0, 0.0),
                     )
 
 oft = OverlandFlowTransporter(
@@ -285,6 +322,7 @@ oft = OverlandFlowTransporter(
                             tau_c=tau_c_road, 
                             n_c=n_c, 
                             n_f=n_f,
+                            row=row,
                             flow_accumulator=fa,
                             depression_finder=df
                             )
@@ -408,7 +446,7 @@ for i in range(0, run_duration): # daily time step
     # if i >= 30 and i < run_duration-30:
     tpe.run_one_step()
     truck_num += tpe.truck_num
-    
+    phi_f_a_ruts_min.append(mg.at_node['phi_f_a'][mg.nodes[row, :]])
     intensity = intensity_run_dur[i]  # use the i-th day's intensity
     dt_day = dt[i] # use the i-th day's time step
 
@@ -461,6 +499,9 @@ for i in range(0, run_duration): # daily time step
         Mb[i] = np.sum(mg.at_node['ballast__mass'])
         Mbf[i] = np.sum(mg.at_node['ballast__mass_fines'])
         Mbc[i] = np.sum(mg.at_node['ballast__mass_coarse'])
+        
+        oft._Maf_plot.append(mg.at_node['active__mass_fines'][mg.nodes[row, :]]/mg.at_node['active__mass_coarse'][mg.nodes[row, :]])
+        oft._t_plot.append(86400)
 
     #==================================
     # RAINFALL
@@ -520,32 +561,42 @@ for i in range(0, run_duration): # daily time step
 
         dz_cum = z-z_ini_cum # calculate cumulative elevation change
         dz_arr_cum.append(sum(dz_cum[full_road.flatten()])) 
+        
+        oft._Maf_plot.append(mg.at_node['active__mass_fines'][mg.nodes[row, :]]/mg.at_node['active__mass_coarse'][mg.nodes[row, :]])
+        oft._t_plot.append((1-dt_day)*86400)
 
         #==================================
         # FIGURES FOR GIF CREATION - 1ST GIF
         #==================================
-        fig = plt.figure(figsize=(9,6))
+        fig = plt.figure(figsize=(12,6))
         mg.add_field('fine_frac', mg.at_node['active__depth_fines']/mg.at_node['active__depth_coarse'], at='node', units='m-', clobber=True)
-        plt.subplot(131)
-        im = imshow_grid(mg,'fine_frac', var_name='Faf', var_units='-', 
+        plt.subplot(141)
+        im = imshow_grid(mg,'fine_frac', var_name='Fine fraction', var_units='-', 
                         plot_name='$S_{af}:S_{ac}$ in\nactive layer, t = %i days' %i,
                         grid_units=('m','m'), cmap='Dark2', vmin=0, vmax=1.6, shrink=0.9)
         plt.xlabel('Road width (m)')
         plt.ylabel('Road length (m)')
 
-        plt.subplot(132)
-        im = imshow_grid(mg,'surface_water__discharge', var_name='Discharge', 
-                        plot_name='Discharge, t = %i days' %i,
+        plt.subplot(142)
+        im = imshow_grid(mg,'surface_water__discharge', var_name='Discharge area', 
+                        plot_name='Discharge Area, t = %i days' %i,
                         var_units='$m/s^3$', grid_units=('m','m'), 
                         cmap='Blues', vmin=0, vmax=0.00001, shrink=0.9)
         plt.xlabel('Road width (m)')
         plt.ylabel('Road length (m)')
 
         mg.add_field('dz_cum', dz_cum, at='node', units='m', clobber=True)
-        plt.subplot(133)
+        plt.subplot(143)
         im = imshow_grid(mg,'dz_cum', var_name='Cumulative dz', var_units='m', 
                         plot_name='Elevation change, t = %i days' %i,
                         grid_units=('m','m'), cmap='RdBu', vmin=-0.0009, vmax=0.0009, shrink=0.9)
+        plt.xlabel('Road width (m)')
+        plt.ylabel('Road length (m)')
+
+        plt.subplot(144)
+        im = imshow_grid(mg,'surface_water__discharge', var_name='Surface water discharge', var_units='m^3/s', 
+                        plot_name='Surface water discharge,\nt = %i days' %i,
+                        grid_units=('m','m'), cmap='Blues', vmin=0, vmax=1e-5, shrink=0.9)
         plt.xlabel('Road width (m)')
         plt.ylabel('Road length (m)')
 
@@ -807,9 +858,9 @@ image_list_f[0].save(
 #%%
 # CROSS SECTION PLOT
 #==================================
-xsec_active = mg.at_node['topographic__elevation'][mg.nodes[100,:].flatten()]
-xsec_surf =  mg.at_node['surfacing__elevation'][mg.nodes[100,:].flatten()] 
-xsec_ball = mg.at_node['ballast__elevation'][mg.nodes[100,:].flatten()]
+xsec_active = mg.at_node['topographic__elevation'][mg.nodes[row,:].flatten()]
+xsec_surf =  mg.at_node['surfacing__elevation'][mg.nodes[row,:].flatten()] 
+xsec_ball = mg.at_node['ballast__elevation'][mg.nodes[row,:].flatten()]
 
 plt.figure(figsize=(8,3), layout='tight')
 plt.plot(X[36], xsec_pre, color='gray', linestyle='-.', label='Before')
@@ -819,6 +870,7 @@ plt.plot(X[36], xsec_ball, color ='cyan', linestyle='-', label = 'After - Ballas
 plt.xlim(0,9.5)
 plt.xlabel('Road width (m)')
 plt.ylabel('Elevation (m)')
+plt.title(r'Cross-section, row=%i' %row)
 plt.legend()
 plt.show()
 
@@ -1019,25 +1071,47 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# plt.bar(range(0,run_duration), np.multiply(road_shear_frac_arr, 100))
-# plt.xlabel('Day')
-# plt.ylabel('Percentage of Road $\\geq$ Critical \nShear Stress')
-# plt.xlim(0,run_duration)
-# plt.title(r'%s' %site_name)
-# plt.show()
+# NODE TRACKING PLOT
+#==================================  
+t = np.array(oft._t_plot).cumsum()/86400
+Maf_atnode = np.array(oft._Maf_plot)
 
-# plt.plot(range(0,run_duration), np.multiply(road_shear_cum_arr, 100))
-# plt.xlabel('Day')
-# plt.ylabel('Cumulative Percentage of Road $\\geq$ Critical \nShear Stress')
-# plt.xlim(0,run_duration)
-# plt.title(r'%s' %site_name)
-# plt.show()
-
-# # plot shear stress partitioning coefficient over time
-# plt.plot(range(0,run_duration), fs_avg_road, label='Full Road')
-# plt.plot(range(0,run_duration), fs_avg_ruts, label='Ruts')
-# plt.xlabel('Day')
-# plt.ylabel('Average Shear Stress Partitioning \nCoefficient: $f_s$')
-# plt.xlim(0,run_duration)
-# plt.legend()
+cmap=plt.get_cmap('viridis')
+norm = plt.Normalize(26, 28)
+for x in range(26, 28):
+    plt.plot(t, Maf_atnode[:,x], label=x, color=cmap(norm(x)))
+    plt.xlabel("Duration (days)")
+    plt.ylabel("$M_{af}:M_{ac}$ at given node")
+    plt.title(r'row=%i' %row)
+    plt.legend(ncols=3)
 plt.show()
+
+# %%
+# PHI LIMIT PLOTS
+#==================================
+fig, ax = plt.subplots()
+cmap = plt.get_cmap("viridis")
+norm = plt.Normalize(22, 42)
+
+day = range(0, run_duration)
+
+for x in range(22, 42):
+    plt.plot(day, np.array(phi_f_a_ruts_min)[:, x], label=x, color=cmap(norm(x)))
+
+ax.axhline(0.28, color="black", linestyle="--", linewidth=1, label="phi_limit = 0.28")
+plt.xlabel("Duration (days)")
+plt.ylabel(r"$\phi_{limit}$ at given node")
+plt.title(r'row=%i' %row)
+plt.legend(ncols=3)
+plt.tight_layout()
+plt.show()
+#%%
+# DISPLAY GIFS
+#==================================  
+from IPython.display import Image, display
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))  # Get the directory of the current script
+display(Image(filename=os.path.join(PROJECT_ROOT, "plots.gif")))
+display(Image(filename=os.path.join(PROJECT_ROOT, "subplots.gif")))
+display(Image(filename=os.path.join(PROJECT_ROOT, "subplots_h.gif")))
+display(Image(filename=os.path.join(PROJECT_ROOT, "subplots_f.gif")))
+# %%
