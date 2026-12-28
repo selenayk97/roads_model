@@ -17,11 +17,11 @@ from oft_model_core import *
 # between settings aren't confounded by also getting different rainfall).
 # ==========================================================================
 if __name__ == "__main__":
-    N_REALIZATIONS_PER_SETTING = 10   # rainfall/grid realizations per parameter setting
+    N_REALIZATIONS_PER_SETTING = 5   # rainfall/grid realizations per parameter setting
     SWEEP_RUN_DURATION = 30
 
     # Rainfall source for the sweep
-    SWEEP_RAINFALL_SOURCE = "historical"
+    SWEEP_RAINFALL_SOURCE = "equilibrium"
 
     # =========================================================================
     # SINGLE-PARAMETER RANGE SWEEP -- just set the parameter name and the
@@ -47,12 +47,12 @@ if __name__ == "__main__":
  
     if RUN_SINGLE_PARAM_SWEEP:
 
-        SWEEP_PARAM = "u_ps"  # the run_realization() keyword argument to vary
+        SWEEP_PARAM = "truck_num_ini"  # the run_realization() keyword argument to vary
         #may or may not have to update code with type as int (truck_num for example)
         
-        # SWEEP_VALUES = [1,2,3,4,5,6,7,8,9,10,20,30,50] #truck_num_ini sweep
+        SWEEP_VALUES = [1,2,3,4,5,6,7,8,9,10,20,30,50] #truck_num_ini sweep
         # SWEEP_VALUES = np.arange(1, 12, 1) #rg_index sweep
-        SWEEP_VALUES = np.linspace(2.5e-6, 2.5e-3, 15) #[2.5e-6, 7.5e-6, 2.5e-5, 7.5e-5, 2.5e-4]  #u_ps sweep
+        #SWEEP_VALUES = np.linspace(2.5e-6, 2.5e-3, 15) #[2.5e-6, 7.5e-6, 2.5e-5, 7.5e-5, 2.5e-4]  #u_ps sweep
         #SWEEP_VALUES = [2e-7, 7e-7, 2e-6, 7e-6, 2e-5, 7e-5, 2e-4, 7e-4]
         #SWEEP_VALUES = [1e-4, 1e-3, 1e-2]  # the values to test it at
         #PARAM_OVERRIDES = {"F_af0": 0.85}
@@ -598,11 +598,8 @@ if __name__ == "__main__":
                   "parameters at once' style), so there's no single x-axis to plot against.")
 
     if RUN_COMPRESSION_THRESHOLD_GRID:
-        # =========================================================================
-        # DOES COMPRESSION SHIFT THE truck_num_ini THRESHOLD?
-        # One line per compression value, all plotted together, so you can see
-        # directly whether the "jump" happens at a different truck count
-        # depending on compression -- plus an automatic threshold estimate.
+        # ========================================================================
+        # Two parameter sweep
         # =========================================================================
         GRID_PARAM_1 = "u_ps"
         GRID_VALUES_1 = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5]
@@ -697,7 +694,7 @@ if __name__ == "__main__":
         for v1, thresh in threshold_estimates.items():
             print(f"{v1:>14.1e}{thresh:>22.2f}")
  
-#%%
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     #%%
 # ------ optional: view a road cross-section for one specific seed ------
 # Works after EITHER the main ensemble or the sweep above (or standalone,
 # without running either) -- just re-runs that one seed with

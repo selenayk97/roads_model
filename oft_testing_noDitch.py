@@ -22,7 +22,7 @@ from utilities.erodible_grid import Erodible_Grid
 #==================================
 # SPECIFY RUN DURATION
 #==================================
-run_duration = 32 #[days]; ~4 months
+run_duration = 30 #[days]; ~4 months
 
 #==================================
 # PHYSICAL CONSTANTS
@@ -96,8 +96,8 @@ daily = data.groupby("_date").apply(
 
 daily["avg_intensity"] = (daily["depth_mm"] / daily["wet_hours"].replace(0, np.nan)).fillna(0)
 
-intensity_run_dur = daily["avg_intensity"].values
-dt_hours_run_dur = daily["wet_hours"].values
+#intensity_run_dur = daily["avg_intensity"].values
+#dt_hours_run_dur = daily["wet_hours"].values
 
 # data = pd.read_csv("input/Case Low.csv")
 
@@ -128,11 +128,11 @@ dt_hours_run_dur = daily["wet_hours"].values
 
 #Rainfall data for equilibrium run
 #(uncomment lines 71-74; comment other rainfall data lines)
-# intensity = np.zeros(run_duration)
-# intensity[:] = 32 #[mm/hr]; every other day has rainfall
-# intensity_run_dur = intensity.copy()
-# dt_hours = np.array([3 if x!=0 else 0 for x in intensity])
-# dt_hours_run_dur = dt_hours.copy()
+intensity = np.zeros(run_duration)
+intensity[:] = 2 #[mm/hr]; every other day has rainfall
+intensity_run_dur = intensity.copy()
+dt_hours = np.array([4 if x!=0 else 0 for x in intensity])
+dt_hours_run_dur = dt_hours.copy()
 
 #Stochastically generated rainfall run
 #(uncomment lines 82-88)
@@ -178,8 +178,8 @@ tau_c_julien = [0.071, 0.088, 0.106, 0.146] #[Pa]
 tau_c_03 = [0.005,0.012,0.017,0.022,0.049] #[Pa]
 tau_c_05 = [0.008,0.020,0.028,0.036,0.081] #[Pa]
 
-d50_road = d50[4]
-tau_c_road = tau_c_julien[3]
+d50_road = d50[1]
+tau_c_road = tau_c_03[1]
 d95=0.019 #[m]
 
 # %% 
@@ -304,31 +304,32 @@ truck_num = 0
 # %% 
 # INITIALIZE LANDLAB COMPONENTS
 #==================================
-df = DepressionFinderAndRouter(mg, reroute_flow = True)
-df.map_depressions()
-
 fa = FlowAccumulator(
                     mg, 
                     surface='topographic__elevation',
                     flow_director="FlowDirectorD8", 
                     runoff_rate=intensity_run_dur[0]*2.77778e-7,
                     )
+fa.run_one_step()
+
+df = DepressionFinderAndRouter(mg, reroute_flow = True)
+df.map_depressions()
 
 #==================================
 # UNCOMMENT FOR EQUILIBRIUM RUN
 #==================================
-# fa.accumulate_flow()
-# q = mg.at_node['surface_water__discharge']
-# qo = (mg.at_node['surface_water__discharge']/mg.dx)
-# So = mg.at_node["topographic__steepest_slope"]
-# M_c = porosity_c*d95*(1-porosity_f)*rho_s*mg.dx*mg.dy
+fa.accumulate_flow()
+q = mg.at_node['surface_water__discharge']
+qo = (mg.at_node['surface_water__discharge']/mg.dx)
+So = mg.at_node["topographic__steepest_slope"]
+M_c = porosity_c*d95*(1-porosity_f)*rho_s*mg.dx*mg.dy
 
-# mg.at_node['active__mass_fines'] = ((((rho_w*g*So**0.7*qo**0.6*n_f**1.5)/tau_c_road)**(10/9)-n_c)/(n_f-n_c))*M_c
+mg.at_node['active__mass_fines'] = ((((rho_w*g*So**0.7*qo**0.6*n_f**1.5)/tau_c_road)**(10/9)-n_c)/(n_f-n_c))*M_c
 
-# mg.at_node['active__mass_fines'] = [mg.at_node['active__mass_fines'][i] if mg.at_node['active__mass_fines'][i]>=0 \
-#     else 0.0 for i in range(len(mg.at_node['active__mass_fines']))]
-# mg.at_node['active__mass_fines'] = [mg.at_node['active__mass_fines'][i] if mg.at_node['active__mass_fines'][i]<=M_c \
-#     else M_c for i in range(len(mg.at_node['active__mass_fines']))]
+mg.at_node['active__mass_fines'] = [mg.at_node['active__mass_fines'][i] if mg.at_node['active__mass_fines'][i]>=0 \
+     else 0.0 for i in range(len(mg.at_node['active__mass_fines']))]
+mg.at_node['active__mass_fines'] = [mg.at_node['active__mass_fines'][i] if mg.at_node['active__mass_fines'][i]<=M_c \
+    else M_c for i in range(len(mg.at_node['active__mass_fines']))]
 
 # DEFINE GRADIENT FAF0
 mg.at_node['Faf0'] = np.zeros(mg.number_of_nodes)
@@ -343,7 +344,7 @@ tpe = TruckPassErosion(
                     half_width,
                     full_tire, 
                     truck_num=truck_num_ini,
-                    #F_af0 = 0.55, 
+                    F_af0 = 0.5, 
                     F_sf0 = 1, 
                     F_bc0 = 0.5, 
                     scat_loss=8e-4,
@@ -509,6 +510,8 @@ ballast_init = mg.at_node['ballast__depth'][full_road].copy()
 #==================================
 # START MODEL LOOP
 #==================================
+total_flow_L = 0.0
+
 start = time.time()
 for i in range(0, run_duration): # daily time step
     z_ini = mg.at_node['topographic__elevation'].copy()
@@ -599,6 +602,11 @@ for i in range(0, run_duration): # daily time step
             mg.at_node['water__unit_flux_in'] = np.ones(mg.number_of_nodes) * rain_m_per_s
             fa.accumulate_flow()
             df.map_depressions()
+            total_flow_L += mg.at_node['surface_water__discharge'][mg.boundary_nodes].sum()*dt_frac*86400*1000
+            Q_in  = rain_m_per_s*mg.number_of_core_nodes*mg.dx*mg.dy
+            Q_out = mg.at_node['surface_water__discharge'][mg.boundary_nodes].sum()
+            if j == 0 and i < 5:
+                print(i, j, f"{Q_in:.6f}", f"{Q_out:.6f}", f"{Q_out/Q_in:.3f}")
             oft.run_one_step(dt_frac)
 
             mass_ditch_rut_outflow_i = (mg.at_node["sediment__mass_influx"][mg.nodes[0,0:center]]).sum()*dt_frac*86400
@@ -635,9 +643,6 @@ for i in range(0, run_duration): # daily time step
 
         dz_cum = z-z_ini_cum # calculate cumulative elevation change
         dz_arr_cum.append(sum(dz_cum[full_road.flatten()])) 
-        
-        oft._Maf_plot.append(mg.at_node['active__mass_fines'][mg.nodes[row, :]]/mg.at_node['active__mass_coarse'][mg.nodes[row, :]])
-        oft._t_plot.append((1-dt_day)*86400)
 
         oft.Maf_plot.append(mg.at_node['active__mass_fines'][mg.nodes[row, :]]/mg.at_node['active__mass_coarse'][mg.nodes[row, :]])
         oft.t_plot.append((1-dt_day)*86400)
@@ -1008,6 +1013,7 @@ print(
     'Cumulative sediment load from full road:', 
     np.round((total_road_mass).sum(),2), 'kg' 
     )
+print(f"Total flow out of the model: {total_flow_L:,.0f} L")
 
 #%% 
 # DELTA MASS AND ELEV BTWN TIME STEPS
@@ -1185,8 +1191,8 @@ plt.show()
 # %%
 # NODE TRACKING PLOT
 #==================================  
-t = np.array(oft._t_plot).cumsum()/86400
-Maf_atnode = np.array(oft._Maf_plot)
+t = np.array(oft.t_plot).cumsum()/86400
+Maf_atnode = np.array(oft.Maf_plot)
 
 cmap=plt.get_cmap('viridis')
 norm = plt.Normalize(26, 28)
@@ -1221,4 +1227,5 @@ display(Image(filename=os.path.join(PROJECT_ROOT, "plots.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "subplots.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "subplots_h.gif")))
 display(Image(filename=os.path.join(PROJECT_ROOT, "subplots_f.gif")))
+
 # %%

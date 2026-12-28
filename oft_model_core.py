@@ -88,8 +88,8 @@ tau_c_julien = [0.071, 0.088, 0.106, 0.146] #[Pa]
 tau_c_03 = [0.005,0.012,0.017,0.022,0.049] #[Pa]
 tau_c_05 = [0.008,0.020,0.028,0.036,0.081] #[Pa]
 
-d50_road = d50[0]
-tau_c_road = tau_c_03[0]
+d50_road = d50[1]
+tau_c_road = tau_c_03[1]
 d95=0.019 #[m]
 
 # ------ grid geometry ------
@@ -155,7 +155,7 @@ def create_array_poisson(size, zero_prob, lam, rng):
 # ==========================================================================
 def run_realization(seed, run_duration=run_duration_default,
                      save_plots=False, verbose=True, return_grid=False,
-                     rainfall_source="historical", rain_seed=None, grid_seed=None,
+                     rainfall_source="equilibrium", rain_seed=None, grid_seed=None,
                      porosity_c=porosity_c, porosity_f=porosity_f,
                      truck_num_ini=truck_num_ini, S=S, u_ps=2.18e-4, u_pb=2.3e-6,
                      F_af0=0.50, F_sf0=1, F_bc0=0.5, scat_loss=8e-4, compression=3e-3,
@@ -316,7 +316,7 @@ def run_realization(seed, run_duration=run_duration_default,
     elif rainfall_source == "equilibrium":
         # Constant-intensity equilibrium run. Also identical every
         # realization.
-        intensity_run_dur = np.ones(run_duration) * 10
+        intensity_run_dur = np.ones(run_duration) * 2
         dt_hours_run_dur = np.array([4 if x != 0 else 0 for x in intensity_run_dur])
 
     elif rainfall_source == "poisson":
@@ -1076,3 +1076,4 @@ def safe_hist(ax, arr, bins, color, label, xlabel="kg"):
 
     ax.set_title(label, fontsize=10)
     ax.set_xlabel(xlabel)
+# %%
