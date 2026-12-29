@@ -9,8 +9,8 @@ from scipy.stats import expon
 np.set_printoptions(threshold=np.inf)
 
 #%%
-data = pd.read_csv('/home/adalvis/github/roads_model/'+\
-	'WY2025_RG_hourly.csv', index_col='date') #Change path to dataset you want to aggregate
+data = pd.read_csv('/home/adalvis/github/roads_model/input/'+\
+	'KID0105_2024.csv', index_col='date') #Change path to dataset you want to aggregate
 
 data.index = pd.to_datetime(data.index)
 data = data.asfreq('h') #Ensure data is actually hourly.
@@ -60,10 +60,10 @@ plt.show()
 
 #%%
 # Save output
-# df_daily.to_csv('/home/adalvis/github/roads_model/'+\
-# 	'WY2025_RG_daily_depth.csv')
-# df_count.to_csv('/home/adalvis/github/roads_model/'+\
-# 	'WY2025_RG_daily_dt.csv')
-# df_intensity.to_csv('/home/adalvis/github/roads_model/'+\
-# 	'WY2025_RG_daily_intensity.csv')
+df_daily.to_csv('/home/adalvis/github/roads_model/input/'+\
+	'KID0105_2024_daily_depth.csv')
+df_count.to_csv('/home/adalvis/github/roads_model/input/'+\
+	'KID0105_2024_daily_dt.csv')
+df_intensity.to_csv('/home/adalvis/github/roads_model/input/'+\
+	'KID0105_2024_daily_intensity.csv')
 # %%
