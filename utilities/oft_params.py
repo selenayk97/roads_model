@@ -9,8 +9,8 @@ class Params:
     """Every tunable setting of this run. Sizes and indices that follow from
     them (ncols, center, cell_area) are properties, so they cannot drift."""
     # run
-    run_duration: int = 37            # [days] in the analysis window; ~4 months
-    spinup_days: int = 10             # [days] run before the window so the start state is not the initial condition; 0 = none
+    run_duration: int = 30            # [days] in the analysis window; ~4 months
+    spinup_days: int = 0             # [days] run before the window so the start state is not the initial condition; 0 = none
     seed: int = 0
     intensity_index: int = 40         # first row of the analysis window in the rainfall files
     site_name: str = "MEL13"
